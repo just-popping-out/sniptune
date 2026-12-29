@@ -53,14 +53,21 @@ function logout() {
   show('setup');
 }
 
-async function api(url) {
+async function api(url, retries = 3) {
   if (Date.now() > Number(store.expires)) await token({ grant_type: 'refresh_token', refresh_token: store.refresh });
   const res = await fetch(new URL(url, 'https://api.spotify.com/v1/'), { headers: { Authorization: 'Bearer ' + store.access } });
   if (res.status === 429) {
     await new Promise(r => setTimeout(r, (Number(res.headers.get('Retry-After')) || 5) * 1000));
-    return api(url);
+    return api(url, retries);
   }
-  if (!res.ok) throw new Error(`Spotify gaf een fout (${res.status}). Staat je account bij de app onder "User Management"?`);
+  // 5xx is a hiccup on Spotify's side, usually gone after a moment
+  if (res.status >= 500 && retries) {
+    await new Promise(r => setTimeout(r, 2000));
+    return api(url, retries - 1);
+  }
+  if (!res.ok) throw new Error(`Spotify gaf een fout (${res.status}). ` + (res.status === 403
+    ? 'Staat je account bij de app onder "User Management"?'
+    : 'Vernieuw de pagina en probeer het opnieuw.'));
   return res.json();
 }
 

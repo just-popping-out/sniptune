@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#121212">
+<title>Mijn Bandle</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<style>
+  :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; }
+  body { background: #121212; color: #eee; max-width: 28rem; margin: 0 auto; padding: 1rem; }
+  input:not([type=checkbox]), button { box-sizing: border-box; width: 100%; font: inherit; padding: .75rem; margin: .25rem 0; border-radius: .5rem; border: 1px solid #555; }
+  button { background: #1db954; color: #000; border: 0; font-weight: 600; cursor: pointer; }
+  button.alt { background: #333; color: #eee; }
+  button:disabled { opacity: .4; cursor: default; }
+  #sources label { display: block; padding: .4rem 0; }
+  code { word-break: break-all; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Mijn Bandle</h1>
+<p id="status" role="status"></p>
+
+<section id="setup">
+  <ol>
+    <li>Maak een app op <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com</a> (kies "Web API").</li>
+    <li>Zet bij Redirect URIs precies: <code id="redirect"></code></li>
+    <li>Plak hieronder de Client ID (niet de secret).</li>
+  </ol>
+  <label for="clientId">Client ID</label>
+  <input id="clientId" autocomplete="off" spellcheck="false">
+  <button id="login">Inloggen met Spotify</button>
+</section>
+
+<section id="pick" hidden>
+  <h2>Welke nummers?</h2>
+  <div id="sources"></div>
+  <button id="load">Start</button>
+  <button id="logout" class="alt">Uitloggen</button>
+</section>
+
+<section id="game" hidden>
+  <button id="play">▶</button>
+  <form id="guessForm">
+    <label for="guess">Welk nummer is dit?</label>
+    <input id="guess" list="songs" autocomplete="off" placeholder="Typ artiest of titel">
+    <datalist id="songs"></datalist>
+    <button id="guessBtn">Raad</button>
+  </form>
+  <button id="skip" class="alt">Overslaan</button>
+  <ol id="history"></ol>
+  <p id="answer" aria-live="polite"></p>
+  <button id="next" hidden>Volgende nummer</button>
+</section>
+
+<script src="game.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

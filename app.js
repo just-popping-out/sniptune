@@ -1,5 +1,7 @@
 const $ = id => document.getElementById(id);
 const CLIENT_ID = '1da80b4485f54f7a98f4157a4f242b1c'; // public by design: PKCE uses no secret
+// YouTube stays hidden until there is a Google OAuth client ID here (see README)
+const GOOGLE_CLIENT_ID = '';
 const GENRES = { Pop: 14, Rock: 21, 'Hip-hop': 18, Dance: 17, 'R&B': 15, Alternative: 20, Metal: 1153, Country: 6 };
 const redirectUri = location.origin + location.pathname;
 const store = localStorage;
@@ -31,8 +33,10 @@ function show(id) {
 function translate() {
   document.documentElement.lang = lang;
   for (const el of document.querySelectorAll('[data-t]')) el.textContent = t(el.dataset.t);
-  $('search').placeholder = t('search');
-  $('search').setAttribute('aria-label', t('search'));
+  for (const id of ['search', 'ytSearch']) {
+    $(id).placeholder = t('search');
+    $(id).setAttribute('aria-label', t('search'));
+  }
   $('lang').textContent = lang === 'nl' ? 'English' : 'Nederlands';
   if (round) update();
   if (!$('end').hidden) renderEnd();
@@ -102,6 +106,71 @@ async function all(url) {
   return out;
 }
 
+// ---- YouTube (Google's token flow for browser apps: no secret, token lasts an hour) ----
+const ytSignedIn = () => Date.now() < Number(sessionStorage.ytExpires);
+let ytLoaded = false;
+
+function ytLogin() {
+  sessionStorage.state = random();
+  location.href = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
+    client_id: GOOGLE_CLIENT_ID, redirect_uri: redirectUri, response_type: 'token', state: sessionStorage.state,
+    scope: 'https://www.googleapis.com/auth/youtube.readonly',
+  });
+}
+
+function ytLogout() {
+  sessionStorage.removeItem('ytToken');
+  sessionStorage.removeItem('ytExpires');
+  ytLoaded = false;
+  $('ytSources').replaceChildren();
+  renderYoutube();
+}
+
+async function ytAll(path, params) {
+  const out = [];
+  let pageToken = '';
+  do {
+    const res = await fetch(`https://www.googleapis.com/youtube/v3/${path}?` + new URLSearchParams({ ...params, maxResults: 50, pageToken }),
+      { headers: { Authorization: 'Bearer ' + sessionStorage.ytToken } });
+    if (!res.ok) {
+      if (res.status === 401) ytLogout();
+      throw new Error(t('ytError', res.status));
+    }
+    const page = await res.json();
+    out.push(...page.items);
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return out;
+}
+
+async function ytTracks(id) {
+  const items = id === 'liked'
+    ? (await ytAll('videos', { part: 'snippet', myRating: 'like' })).filter(v => v.snippet.categoryId === '10') // 10 = Music
+    : await ytAll('playlistItems', { part: 'snippet', playlistId: id });
+  return items.flatMap(({ snippet: s }) => parseVideo(s.title, id === 'liked' ? s.channelTitle : s.videoOwnerChannelTitle) || []);
+}
+
+function renderYoutube() {
+  $('youtube').hidden = !GOOGLE_CLIENT_ID;
+  $('ytOut').hidden = ytSignedIn();
+  $('ytIn').hidden = !ytSignedIn();
+}
+
+async function showYoutube() {
+  renderYoutube();
+  if (!ytSignedIn() || ytLoaded) return;
+  ytLoaded = true;
+  try {
+    const lists = await ytAll('playlists', { part: 'snippet', mine: true });
+    $('ytSources').replaceChildren();
+    addSource('ytSources', t('ytLiked'), 'yt:liked').dataset.t = 'ytLiked';
+    for (const p of lists) addSource('ytSources', p.snippet.title, 'yt:' + p.id);
+  } catch (e) {
+    ytLoaded = false;
+    throw e;
+  }
+}
+
 // ---- choosing sources ----
 function addSource(list, name, value, checked = false) {
   const box = Object.assign(document.createElement('input'), { type: 'checkbox', value, checked });
@@ -126,6 +195,7 @@ async function showPick() {
   $('rules').hidden = !scoring;
   $('answerChoice').hidden = scoring;
   renderSpotify();
+  showYoutube().catch(fail);
   if (!store.refresh || listsLoaded) return;
   listsLoaded = true;
   say(t('loadingLists'));
@@ -163,14 +233,18 @@ async function genreTracks(id) {
 }
 
 async function loadTracks() {
-  const boxes = [...document.querySelectorAll('#pick input[value]:checked')].filter(i => i.closest('#sources, #genres'));
+  const boxes = [...document.querySelectorAll('#pick input[value]:checked')].filter(i => i.closest('#sources, #ytSources, #lists, #genres'));
   if (!boxes.length) return say(t('pickOne'));
   $('load').disabled = true;
   try {
     const found = new Map();
     for (const [i, box] of boxes.entries()) {
       say(t('loading', i + 1, boxes.length));
-      const tracks = box.value.startsWith('genre:') ? await genreTracks(box.value.slice(6)) : await spotifyTracks(box.value);
+      const [kind, id] = box.value.split(/:(.*)/);
+      const tracks = kind === 'genre' ? await genreTracks(id)
+        : kind === 'list' ? listTracks(id)
+        : kind === 'yt' ? await ytTracks(id)
+        : await spotifyTracks(box.value);
       for (const track of tracks) found.set(`${track.artist} – ${track.title}`, track);
     }
     start([...found.values()]);
@@ -342,10 +416,14 @@ $('endBack').onclick = () => showPick().catch(fail);
 $('login').onclick = () => login().catch(fail);
 $('logout').onclick = logout;
 $('load').onclick = () => loadTracks().catch(fail);
-$('search').oninput = () => {
-  const q = $('search').value.toLowerCase();
-  for (const row of $('sources').children) row.hidden = !row.textContent.toLowerCase().includes(q);
-};
+for (const [input, list] of [['search', 'sources'], ['ytSearch', 'ytSources']]) {
+  $(input).oninput = () => {
+    const q = $(input).value.toLowerCase();
+    for (const row of $(list).children) row.hidden = !row.textContent.toLowerCase().includes(q);
+  };
+}
+$('ytLogin').onclick = ytLogin;
+$('ytLogout').onclick = ytLogout;
 $('play').onclick = play;
 $('more').onclick = () => { log('⏭ ' + t('longer')); advance(); };
 $('skipSong').onclick = () => finish('skipped');
@@ -355,6 +433,7 @@ $('pickBack').onclick = () => { generation++; show('home'); };
 $('gameBack').onclick = () => showPick().catch(fail);
 
 async function init() {
+  for (const name of Object.keys(LISTS)) addSource('lists', name, 'list:' + name);
   for (const [name, id] of Object.entries(GENRES)) addSource('genres', name, 'genre:' + id);
   $('answerMode').value = store.answerMode || 'both';
   $('challenge').checked = store.challenge === '1';
@@ -362,6 +441,14 @@ async function init() {
   $('challenge').onchange = () => { store.challenge = $('challenge').checked ? '1' : ''; fillSuggestions(); };
   $('openSettings').onclick = () => $('settings').showModal();
   translate();
+  const hash = new URLSearchParams(location.hash.slice(1)); // Google answers in the fragment
+  if (hash.has('access_token') || hash.has('error')) {
+    history.replaceState(null, '', redirectUri);
+    if (hash.get('state') !== sessionStorage.state || !hash.has('access_token')) throw new Error(t('loginStop'));
+    sessionStorage.ytToken = hash.get('access_token');
+    sessionStorage.ytExpires = Date.now() + (Number(hash.get('expires_in')) - 60) * 1000;
+    return showPick();
+  }
   const q = new URLSearchParams(location.search);
   if (q.has('code') || q.has('error')) {
     history.replaceState(null, '', redirectUri);

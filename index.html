@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#121212">
-<title>Mijn Bandle</title>
+<title>SnipTune</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
 <style>
@@ -14,9 +14,9 @@
   button { background: #1db954; color: #000; border: 0; font-weight: 600; cursor: pointer; }
   button.alt { background: #333; color: #eee; }
   button:disabled { opacity: .4; cursor: default; }
-  #sources label, #genres label { display: block; padding: .4rem 0; }
+  #sources label, #ytSources label, #lists label, #genres label { display: block; padding: .4rem 0; }
   code { word-break: break-all; }
-  select, #search { display: block; }
+  select, #search, #ytSearch { display: block; }
   select { width: 100%; font: inherit; padding: .75rem; border-radius: .5rem; }
   dialog { background: #1e1e1e; color: #eee; border: 0; border-radius: .75rem; width: min(20rem, 85vw); }
   dialog::backdrop { background: #000a; }
@@ -33,7 +33,7 @@
   <p><label><input type="checkbox" id="challenge"> <span data-t="challenge"></span></label></p>
   <form method="dialog"><button data-t="close"></button></form>
 </dialog>
-<h1>Mijn Bandle</h1>
+<h1>SnipTune</h1>
 <p id="status" role="status"></p>
 
 <section id="home">
@@ -63,6 +63,18 @@
     <button id="logout" class="alt small" data-t="logout"></button>
   </div>
 
+  <div id="youtube" hidden>
+    <h2>YouTube</h2>
+    <div id="ytOut"><button id="ytLogin" data-t="ytLogin"></button></div>
+    <div id="ytIn" hidden>
+      <input type="search" id="ytSearch" autocomplete="off">
+      <div id="ytSources"></div>
+      <button id="ytLogout" class="alt small" data-t="ytLogout"></button>
+    </div>
+  </div>
+
+  <h2 data-t="lists"></h2>
+  <div id="lists"></div>
   <h2 data-t="genres"></h2>
   <div id="genres"></div>
   <button id="load" data-t="start"></button>
@@ -100,6 +112,7 @@
 
 <script src="text.js"></script>
 <script src="game.js"></script>
+<script src="lists.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

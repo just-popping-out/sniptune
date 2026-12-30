@@ -60,4 +60,20 @@ function pickPreview(track, results) {
   return (exact || ok[0])?.previewUrl ?? null;
 }
 
-if (typeof module !== 'undefined') module.exports = { STEPS, POINTS, points, norm, close, judge, pickPreview };
+// YouTube has no artist field: take it from a "Artist - Topic" channel or an "Artist - Song" title.
+// Returns null when neither is there.
+function parseVideo(videoTitle, channel = '') {
+  let artist = channel.endsWith(' - Topic') ? channel.slice(0, -8) : '';
+  let title = videoTitle;
+  if (!artist) {
+    const parts = videoTitle.split(/\s+[-–—]\s+/);
+    if (parts.length < 2) return null;
+    [artist, title] = parts;
+  }
+  title = title.replace(/\s*[([][^)\]]*[)\]]|\s*\|.*$|\s+(feat|ft)\.? .*$/gi, '').replace(/^["']|["']$/g, '').trim();
+  artist = artist.trim();
+  if (!artist || !title) return null;
+  return { title, artist, artists: [artist, ...artist.split(/\s*(?:,|&| x | feat\.? | ft\.? )\s*/i)] };
+}
+
+if (typeof module !== 'undefined') module.exports = { parseVideo, STEPS, POINTS, points, norm, close, judge, pickPreview };

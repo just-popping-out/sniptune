@@ -1,6 +1,6 @@
 {
-  "name": "Mijn Bandle",
-  "short_name": "Bandle",
+  "name": "SnipTune",
+  "short_name": "SnipTune",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#121212",

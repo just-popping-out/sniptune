@@ -2,6 +2,17 @@
 const assert = require('node:assert');
 const { STEPS, POINTS, points, norm, close, judge, pickPreview } = require('./game.js');
 const TEXT = require('./text.js');
+const { parseVideo } = require('./game.js');
+const { LISTS, listTracks } = require('./lists.js');
+
+const pair = v => v && [v.artist, v.title];
+assert.deepEqual(pair(parseVideo('Queen - Bohemian Rhapsody (Official Video)', 'Queen Official')), ['Queen', 'Bohemian Rhapsody']);
+assert.deepEqual(pair(parseVideo('Dreams - 2004 Remaster', 'Fleetwood Mac - Topic')), ['Fleetwood Mac', 'Dreams - 2004 Remaster']);
+assert.deepEqual(pair(parseVideo('Artist ft. Other – Song [HD] | Label', '')), ['Artist ft. Other', 'Song']);
+assert.equal(parseVideo('My holiday vlog', 'Me'), null);
+for (const name of Object.keys(LISTS)) {
+  for (const t of listTracks(name)) assert(t.artist && t.title, `${name}: ${t.artist}`);
+}
 
 assert.equal(POINTS.length, STEPS.length);
 const both = tries => points('title', tries) + points('artist', tries);

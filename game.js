@@ -1,6 +1,12 @@
 // Pure game logic, shared by the browser and test.js.
 const STEPS = [1, 2, 4, 7, 11, 16]; // seconds heard per attempt
 
+// Challenge points by attempt; the title is worth 60% and the artist 40%.
+// The artist alone at 1 sec (40) beats both at 16 sec (30).
+const POINTS = [100, 85, 70, 55, 40, 30];
+const points = (part, tries) => Math.round(POINTS[tries] * (part === 'title' ? 0.6 : 0.4));
+const ROUNDS = 10;
+
 function norm(s) {
   const clean = t => t.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
     .replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -8,8 +14,39 @@ function norm(s) {
   return clean(s.replace(/\(.*?\)|\[.*?\]| - .*$/g, '')) || clean(s);
 }
 
-const label = t => `${t.artist} – ${t.title}`;
-const sameSong = (a, b) => norm(a.title) === norm(b.title) && norm(a.artist) === norm(b.artist);
+// Edit distance where swapping two neighbouring letters counts as one mistake.
+function distance(a, b) {
+  const d = [...Array(a.length + 1)].map((_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+const squash = s => norm(s).replace(/^the /, '').replace(/ /g, '');
+
+// Typo tolerant: about 1 mistake per 4 letters, none for names of 3 letters or less.
+function close(guess, answer) {
+  const g = squash(guess), a = squash(answer);
+  const slack = a.length < 4 ? 0 : Math.max(1, Math.floor(a.length / 4));
+  return g !== '' && distance(g, a) <= slack;
+}
+
+const artistsOf = track => track.artists || [track.artist];
+
+// guess: {title, artist}; mode: 'both' | 'title' | 'artist'.
+// A value picked from the suggestion list must match exactly, so a similar other song does not count.
+function judge(guess, track, mode, listed = {}) {
+  const match = (text, answer, isListed) => (isListed ? squash(text) === squash(answer) : close(text, answer));
+  const title = match(guess.title || '', track.title, listed.title);
+  const artist = artistsOf(track).some(a => match(guess.artist || '', a, listed.artist));
+  const right = mode === 'title' ? title : mode === 'artist' ? artist : title && artist;
+  return { title, artist, right };
+}
 
 // Best iTunes search result for a track: same artist and title, exact title first.
 function pickPreview(track, results) {
@@ -23,4 +60,4 @@ function pickPreview(track, results) {
   return (exact || ok[0])?.previewUrl ?? null;
 }
 
-if (typeof module !== 'undefined') module.exports = { STEPS, norm, label, sameSong, pickPreview };
+if (typeof module !== 'undefined') module.exports = { STEPS, POINTS, points, norm, close, judge, pickPreview };

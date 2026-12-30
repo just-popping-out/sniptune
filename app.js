@@ -1,18 +1,42 @@
 const $ = id => document.getElementById(id);
+const CLIENT_ID = '1da80b4485f54f7a98f4157a4f242b1c'; // public by design: PKCE uses no secret
+const GENRES = { Pop: 14, Rock: 21, 'Hip-hop': 18, Dance: 17, 'R&B': 15, Alternative: 20, Metal: 1153, Country: 6 };
 const redirectUri = location.origin + location.pathname;
 const store = localStorage;
 
+let lang = store.lang || (navigator.language.startsWith('nl') ? 'nl' : 'en');
 let pool = [];    // all loaded tracks
 let queue = [];   // tracks not yet played
-let round = null; // { track, tries, done }
+let round = null; // { track, tries, done, got, gained }
+let scoring = false; // challenge: points, ROUNDS songs, no suggestions
+let score = 0;
+let played = 0;
+let generation = 0; // bumps whenever a round is started or left, to drop late searches
+let listsLoaded = false;
 const audio = new Audio();
 let stopTimer;
 
-function show(id) {
-  for (const s of document.querySelectorAll('section')) s.hidden = s.id !== id;
-}
+const t = (key, ...args) => {
+  const v = TEXT[lang][key];
+  return typeof v === 'function' ? v(...args) : v;
+};
 const say = msg => { $('status').textContent = msg; };
 const fail = e => say(e.message);
+
+function show(id) {
+  for (const s of document.querySelectorAll('section')) s.hidden = s.id !== id;
+  say('');
+}
+
+function translate() {
+  document.documentElement.lang = lang;
+  for (const el of document.querySelectorAll('[data-t]')) el.textContent = t(el.dataset.t);
+  $('search').placeholder = t('search');
+  $('search').setAttribute('aria-label', t('search'));
+  $('lang').textContent = lang === 'nl' ? 'English' : 'Nederlands';
+  if (round) update();
+  if (!$('end').hidden) renderEnd();
+}
 
 // ---- Spotify login (PKCE, no secret needed) ----
 const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)))
@@ -20,15 +44,12 @@ const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)))
 const random = () => b64url(crypto.getRandomValues(new Uint8Array(48)));
 
 async function login() {
-  const clientId = $('clientId').value.trim();
-  if (!clientId) return say('Vul eerst je Client ID in.');
-  store.clientId = clientId;
   const verifier = random(), state = random();
   sessionStorage.verifier = verifier;
   sessionStorage.state = state;
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
   location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
-    client_id: clientId, response_type: 'code', redirect_uri: redirectUri, state,
+    client_id: CLIENT_ID, response_type: 'code', redirect_uri: redirectUri, state,
     scope: 'user-library-read playlist-read-private playlist-read-collaborative',
     code_challenge_method: 'S256', code_challenge: b64url(hash),
   });
@@ -36,21 +57,23 @@ async function login() {
 
 async function token(params) {
   const res = await fetch('https://accounts.spotify.com/api/token', {
-    method: 'POST', body: new URLSearchParams({ client_id: store.clientId, ...params }),
+    method: 'POST', body: new URLSearchParams({ client_id: CLIENT_ID, ...params }),
   });
   if (!res.ok) {
     if (res.status === 400) logout();
-    throw new Error('Inloggen bij Spotify mislukt, probeer opnieuw.');
+    throw new Error(t('loginFail'));
   }
-  const t = await res.json();
-  store.access = t.access_token;
-  store.expires = Date.now() + (t.expires_in - 60) * 1000;
-  if (t.refresh_token) store.refresh = t.refresh_token;
+  const data = await res.json();
+  store.access = data.access_token;
+  store.expires = Date.now() + (data.expires_in - 60) * 1000;
+  if (data.refresh_token) store.refresh = data.refresh_token;
 }
 
 function logout() {
   for (const k of ['access', 'refresh', 'expires']) store.removeItem(k);
-  show('setup');
+  listsLoaded = false;
+  $('sources').replaceChildren();
+  renderSpotify();
 }
 
 async function api(url, retries = 3) {
@@ -65,9 +88,7 @@ async function api(url, retries = 3) {
     await new Promise(r => setTimeout(r, 2000));
     return api(url, retries - 1);
   }
-  if (!res.ok) throw new Error(`Spotify gaf een fout (${res.status}). ` + (res.status === 403
-    ? 'Staat je account bij de app onder "User Management"?'
-    : 'Vernieuw de pagina en probeer het opnieuw.'));
+  if (!res.ok) throw new Error(res.status === 403 ? t('spotify403') : t('spotifyError', res.status));
   return res.json();
 }
 
@@ -82,38 +103,75 @@ async function all(url) {
 }
 
 // ---- choosing sources ----
-function addSource(name, url) {
-  const box = Object.assign(document.createElement('input'), { type: 'checkbox', value: url, checked: url.startsWith('me/') });
+function addSource(list, name, value, checked = false) {
+  const box = Object.assign(document.createElement('input'), { type: 'checkbox', value, checked });
+  const text = document.createElement('span');
+  text.textContent = name;
   const row = document.createElement('label');
-  row.append(box, ' ' + name);
-  $('sources').append(row);
+  row.append(box, ' ', text);
+  $(list).append(row);
+  return text;
 }
 
-async function showSources() {
+function renderSpotify() {
+  $('loggedOut').hidden = !!store.refresh;
+  $('loggedIn').hidden = !store.refresh;
+}
+
+async function showPick() {
+  generation++;
+  stop();
+  round = null;
   show('pick');
-  say('Afspeellijsten ophalen…');
-  const [me, lists] = await Promise.all([api('me'), all('me/playlists?limit=50')]);
-  $('sources').replaceChildren();
-  addSource('Liked songs', 'me/tracks?limit=50');
-  // Spotify only returns the songs of playlists you own or collaborate on
-  for (const p of lists) if (p && (p.owner?.id === me.id || p.collaborative)) addSource(p.name, `playlists/${p.id}/items?limit=50`);
-  say('');
+  $('rules').hidden = !scoring;
+  $('answerChoice').hidden = scoring;
+  renderSpotify();
+  if (!store.refresh || listsLoaded) return;
+  listsLoaded = true;
+  say(t('loadingLists'));
+  try {
+    const [me, lists] = await Promise.all([api('me'), all('me/playlists?limit=50')]);
+    $('sources').replaceChildren();
+    addSource('sources', t('liked'), 'me/tracks?limit=50', true).dataset.t = 'liked';
+    // Spotify only returns the songs of playlists you own or collaborate on
+    for (const p of lists) if (p && (p.owner?.id === me.id || p.collaborative)) addSource('sources', p.name, `playlists/${p.id}/items?limit=50`);
+    say('');
+  } catch (e) {
+    listsLoaded = false;
+    throw e;
+  }
+}
+
+async function spotifyTracks(url) {
+  return (await all(url)).flatMap(entry => {
+    const s = entry.item || entry.track;
+    if (s?.type !== 'track' || !s.name || !s.artists?.[0]?.name) return [];
+    return { title: s.name, artist: s.artists[0].name, artists: s.artists.map(a => a.name) };
+  });
+}
+
+// Apple's chart per genre already contains the preview, no search needed
+async function genreTracks(id) {
+  const res = await fetch(`https://itunes.apple.com/nl/rss/topsongs/limit=100/genre=${id}/json`);
+  if (!res.ok) throw new Error(t('appleBusy'));
+  return ((await res.json()).feed.entry || []).flatMap(e => {
+    const preview = [e.link].flat().find(l => l.attributes.type?.startsWith('audio'))?.attributes.href;
+    if (!preview) return [];
+    const artist = e['im:artist'].label;
+    return { title: e['im:name'].label, artist, artists: [artist, ...artist.split(/\s*[,&]\s*/)], preview };
+  });
 }
 
 async function loadTracks() {
-  const urls = [...$('sources').querySelectorAll('input:checked')].map(i => i.value);
-  if (!urls.length) return say('Kies minstens één lijst.');
+  const boxes = [...document.querySelectorAll('#pick input[value]:checked')].filter(i => i.closest('#sources, #genres'));
+  if (!boxes.length) return say(t('pickOne'));
   $('load').disabled = true;
   try {
     const found = new Map();
-    for (const [i, url] of urls.entries()) {
-      say(`Nummers ophalen (${i + 1}/${urls.length})…`);
-      for (const entry of await all(url)) {
-        const t = entry.item || entry.track;
-        if (t?.type !== 'track' || !t.name || !t.artists?.[0]?.name) continue;
-        const track = { title: t.name, artist: t.artists[0].name };
-        found.set(label(track), track);
-      }
+    for (const [i, box] of boxes.entries()) {
+      say(t('loading', i + 1, boxes.length));
+      const tracks = box.value.startsWith('genre:') ? await genreTracks(box.value.slice(6)) : await spotifyTracks(box.value);
+      for (const track of tracks) found.set(`${track.artist} – ${track.title}`, track);
     }
     start([...found.values()]);
   } finally {
@@ -122,52 +180,76 @@ async function loadTracks() {
 }
 
 // ---- game ----
+const mode = () => (scoring ? 'both' : $('answerMode').value);
+const unique = values => [...new Set(values)].sort((a, b) => a.localeCompare(b));
+
+// challenge mode leaves the lists empty
+function fillSuggestions() {
+  const songs = scoring || $('challenge').checked ? [] : pool;
+  for (const part of ['title', 'artist']) $(part + 's').replaceChildren(...unique(songs.map(s => s[part])).map(v => new Option(v)));
+}
+
 function start(tracks) {
-  if (!tracks.length) return say('Geen nummers gevonden in deze lijsten.');
+  if (!tracks.length) return say(t('noTracks'));
   pool = tracks;
+  score = played = 0;
   queue = [...tracks].sort(() => Math.random() - 0.5); // shortcut: slightly biased shuffle, fine for a game
-  $('songs').replaceChildren(...pool.map(t => new Option(label(t))).sort((a, b) => a.value.localeCompare(b.value)));
+  for (const part of ['title', 'artist']) $(part + 'Field').hidden = mode() !== 'both' && mode() !== part;
+  fillSuggestions();
   nextRound().catch(fail);
 }
 
 async function findPreview(track) {
+  if (track.preview) return track.preview;
   const res = await fetch('https://itunes.apple.com/search?' + new URLSearchParams({
     term: `${track.artist} ${norm(track.title)}`, media: 'music', entity: 'song', limit: 25, country: 'NL',
   }));
-  if (!res.ok) throw new Error('Apple is even druk (te veel zoekopdrachten). Wacht een minuut en druk op "Volgende".');
+  if (!res.ok) throw new Error(t('appleBusy'));
   return pickPreview(track, (await res.json()).results);
 }
 
 async function nextRound() {
+  if (scoring && played && (played === ROUNDS || !queue.length)) return showEnd();
+  const mine = ++generation;
   stop();
   show('game');
   round = null;
-  $('play').disabled = $('guessBtn').disabled = $('skip').disabled = true;
+  $('play').disabled = $('guessBtn').disabled = $('more').disabled = $('skipSong').disabled = true;
   $('next').hidden = true;
+  $('score').hidden = !scoring;
+  $('score').textContent = '';
+  $('title').readOnly = $('artist').readOnly = false;
   $('history').replaceChildren();
-  $('guess').value = $('answer').textContent = '';
-  say('Fragment zoeken…');
+  $('title').value = $('artist').value = $('answer').textContent = $('play').textContent = '';
+  say(t('searching'));
   let url = null, track;
   try {
-    while (!url && queue.length) {
+    while (!url && queue.length && mine === generation) {
       track = queue.pop();
       url = await findPreview(track);
     }
   } catch (e) {
-    if (track) queue.push(track);
+    if (mine !== generation) return;
+    queue.push(track);
     $('next').hidden = false;
     throw e;
   }
-  if (!url) return say(`Alle nummers gehad! Van de ${pool.length} nummers is er niets meer over.`);
-  round = { track, tries: 0, done: false };
+  if (mine !== generation) return;
+  if (!url) return say(t('empty'));
+  round = { track, tries: 0, done: false, got: {}, gained: 0 };
+  played++;
   audio.src = url;
-  $('play').disabled = $('guessBtn').disabled = $('skip').disabled = false;
+  $('play').disabled = $('guessBtn').disabled = $('more').disabled = $('skipSong').disabled = false;
   say('');
   update();
 }
 
 function update() {
-  $('play').textContent = round.done ? '▶ Heel fragment' : `▶ Speel ${STEPS[round.tries]} sec`;
+  const { tries, done } = round;
+  $('play').textContent = done ? t('playAll') : t('play', STEPS[tries]);
+  $('score').textContent = t('score', played, ROUNDS, score);
+  $('next').textContent = scoring && (played === ROUNDS || !queue.length) ? t('seeScore') : t('nextSong');
+  $('more').textContent = tries + 1 < STEPS.length ? t('more', STEPS[tries + 1] - STEPS[tries]) : t('giveUp');
 }
 
 function stop() {
@@ -180,52 +262,112 @@ function play() {
   audio.currentTime = 0;
   audio.onplaying = () => {
     clearTimeout(stopTimer);
-    if (!round.done) stopTimer = setTimeout(stop, STEPS[round.tries] * 1000);
+    if (round && !round.done) stopTimer = setTimeout(stop, STEPS[round.tries] * 1000);
   };
-  audio.play().catch(() => say('Afspelen lukt niet. Probeer "Volgende".'));
+  audio.play().catch(e => { if (e.name !== 'AbortError') say(t('playFail')); });
 }
 
-function attempt(guess) {
-  const right = guess && sameSong(guess, round.track);
+function log(text) {
   const li = document.createElement('li');
-  li.textContent = guess ? `${right ? '✅' : '❌'} ${label(guess)}` : '⏭ Overgeslagen';
+  li.textContent = text;
   $('history').append(li);
-  $('guess').value = '';
-  say('');
-  if (!right) round.tries++;
-  if (right || round.tries === STEPS.length) {
-    round.done = true;
-    stop();
-    $('answer').textContent = `${right ? 'Goed!' : 'Helaas.'} Het was: ${label(round.track)}`;
-    $('guessBtn').disabled = $('skip').disabled = true;
-    $('next').hidden = false;
-  }
+}
+
+function finish(verdict) {
+  round.done = true;
+  stop();
+  $('answer').textContent = `${t(verdict)} ${t('answer', `${round.track.artist} – ${round.track.title}`)}${scoring ? ` ${t('gained', round.gained)}` : ''}`;
+  $('guessBtn').disabled = $('more').disabled = $('skipSong').disabled = true;
+  $('next').hidden = false;
   update();
 }
 
-$('login').onclick = () => login().catch(fail);
-$('load').onclick = () => loadTracks().catch(fail);
-$('logout').onclick = () => { logout(); say(''); };
-$('play').onclick = play;
-$('skip').onclick = () => attempt(null);
-$('next').onclick = () => nextRound().catch(fail);
-$('guessForm').onsubmit = e => {
-  e.preventDefault();
+function renderEnd() {
+  $('final').textContent = t('final', score, played * POINTS[0]);
+}
+
+function showEnd() {
+  generation++;
+  stop();
+  round = null;
+  show('end');
+  renderEnd();
+}
+
+// one step further: after a wrong guess, or when asked for
+function advance() {
+  if (round.tries + 1 === STEPS.length) return finish('wrong');
+  round.tries++;
+  update();
+}
+
+function submit() {
   if (!round || round.done) return;
-  const guess = pool.find(t => label(t) === $('guess').value);
-  if (!guess) return say('Kies een nummer uit de lijst.');
-  attempt(guess);
+  const guess = {}, listed = {};
+  for (const part of ['title', 'artist']) {
+    guess[part] = $(part + 'Field').hidden ? '' : $(part).value.trim();
+    listed[part] = [...$(part + 's').options].some(o => o.value === guess[part]);
+  }
+  if (!guess.title && !guess.artist) return say(t('fill'));
+  say('');
+  const result = judge(guess, round.track, mode(), listed);
+  // each half scores once, at the attempt it was first right
+  let gain = 0;
+  if (scoring) {
+    for (const part of ['title', 'artist']) {
+      if (result[part] && !round.got[part]) gain += points(part, round.tries);
+      round.got[part] ||= result[part];
+      $(part).readOnly = round.got[part];
+    }
+    result.right = round.got.title && round.got.artist;
+    score += gain;
+    round.gained += gain;
+  }
+  const typed = [guess.artist, guess.title].filter(Boolean).join(' – ');
+  const hints = mode() === 'both' && !result.right
+    ? ['artist', 'title'].filter(p => result[p]).map(p => t(p + 'Ok')) : [];
+  log(`${result.right ? '✅' : '❌'} ${typed}${hints.length ? ` (${hints.join(', ')})` : ''}${gain ? ` ${t('gained', gain)}` : ''}`);
+  update();
+  // in 'both' mode a correct half stays filled in
+  for (const part of ['title', 'artist']) if (mode() !== 'both' || !result[part]) $(part).value = '';
+  if (result.right) finish('right');
+  else advance();
+}
+
+$('lang').onclick = () => { lang = store.lang = lang === 'nl' ? 'en' : 'nl'; translate(); };
+$('solo').onclick = () => { scoring = false; showPick().catch(fail); };
+$('compete').onclick = () => { scoring = true; showPick().catch(fail); };
+$('again').onclick = () => start(pool);
+$('endBack').onclick = () => showPick().catch(fail);
+$('login').onclick = () => login().catch(fail);
+$('logout').onclick = logout;
+$('load').onclick = () => loadTracks().catch(fail);
+$('search').oninput = () => {
+  const q = $('search').value.toLowerCase();
+  for (const row of $('sources').children) row.hidden = !row.textContent.toLowerCase().includes(q);
 };
+$('play').onclick = play;
+$('more').onclick = () => { log('⏭ ' + t('longer')); advance(); };
+$('skipSong').onclick = () => finish('skipped');
+$('next').onclick = () => nextRound().catch(fail);
+$('guessForm').onsubmit = e => { e.preventDefault(); submit(); };
+$('pickBack').onclick = () => { generation++; show('home'); };
+$('gameBack').onclick = () => showPick().catch(fail);
 
 async function init() {
-  $('redirect').textContent = redirectUri;
-  $('clientId').value = store.clientId || '';
+  for (const [name, id] of Object.entries(GENRES)) addSource('genres', name, 'genre:' + id);
+  $('answerMode').value = store.answerMode || 'both';
+  $('challenge').checked = store.challenge === '1';
+  $('answerMode').onchange = () => { store.answerMode = mode(); };
+  $('challenge').onchange = () => { store.challenge = $('challenge').checked ? '1' : ''; fillSuggestions(); };
+  $('openSettings').onclick = () => $('settings').showModal();
+  translate();
   const q = new URLSearchParams(location.search);
   if (q.has('code') || q.has('error')) {
     history.replaceState(null, '', redirectUri);
-    if (q.get('state') !== sessionStorage.state || !q.has('code')) throw new Error('Inloggen afgebroken.');
+    if (q.get('state') !== sessionStorage.state || !q.has('code')) throw new Error(t('loginStop'));
     await token({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: redirectUri, code_verifier: sessionStorage.verifier });
+    await showPick();
   }
-  if (store.refresh) await showSources();
 }
 init().catch(fail);
